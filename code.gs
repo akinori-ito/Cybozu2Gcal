@@ -21,15 +21,21 @@ function compareTitle(t1,t2) {
 }
 
 function existsDuplicate(calendar, ev) {
-  const searchStart = new Date(ev.start.getTime() - 60 * 1000);
-  const searchEnd   = new Date(ev.end.getTime() + 60 * 1000);
+  const startMillis = ev.start.getTime();
+  const endMillis = ev.end.getTime();
+  const searchStart = new Date(startMillis - 60 * 1000);
+  const searchEnd = new Date(endMillis + 60 * 1000);
   const events = calendar.getEvents(searchStart, searchEnd);
 
   return events.some(existingEvent => {
     const sameTitle = compareTitle(existingEvent.getTitle(), ev.summary);
     const hasTag = (existingEvent.getDescription() || "").includes(SYNC_TAG);
     if (!sameTitle || !hasTag) return false;
-    if (ev.type !== "allday") return true;
+    if (ev.type !== "allday") {
+      // 一方の終了がもう一方の開始と一致する連続予定は、別の予定として扱う。
+      return existingEvent.getEndTime().getTime() !== startMillis &&
+        existingEvent.getStartTime().getTime() !== endMillis;
+    }
 
     // 終日予定の終了日は、予定の最終日の翌日として比較する。
     return existingEvent.isAllDayEvent() &&
