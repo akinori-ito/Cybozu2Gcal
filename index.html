@@ -4,22 +4,38 @@
     <base target="_top">
     <style>
       body { font-family: sans-serif; margin: 20px; line-height: 1.6; }
-      textarea { width: 100%; height: 300px; font-family: monospace; }
+      textarea { width: 100%; height: 250px; font-family: monospace; }
       button { margin-top: 10px; padding: 10px 20px; cursor: pointer; background: #4285f4; color: white; border: none; border-radius: 4px; }
       button:hover { background: #357ae8; }
-      #status { margin-top: 15px; padding: 10px; font-weight: bold; }
-      .info { font-size: 0.9em; color: #666; margin-bottom: 10px; }
+      #status { margin-top: 15px; font-weight: bold; }
+      
+      /* 追加されたイベント一覧用のスタイル */
+      #event-list-container { margin-top: 15px; }
+      #event-list {
+        list-style-type: none;
+        padding-left: 0;
+        max-height: 300px;
+        overflow-y: auto;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        background: #fafafa;
+      }
+      #event-list li {
+        padding: 8px 12px;
+        border-bottom: 1px solid #eee;
+        font-size: 0.9em;
+      }
+      #event-list li:last-child { border-bottom: none; }
+      .event-date { color: #555; font-weight: bold; margin-right: 10px; }
     </style>
   </head>
   <body>
     <h2>Garoon予定同期ツール</h2>
 
-    <div class="info">
-      Garoonからエクスポートした<b>「テキスト形式」</b>または<b>「CSV形式」</b>の中身を貼り付けてください。
-    </div>
+    <p>Garoonからエクスポートした「テキスト形式」または「CSV形式」を貼り付けてください。</p>
 
     <label>
-      基準年（テキスト形式時のみ使用）：
+      年（テキスト形式時のみ使用）：
       <input type="number" id="year" style="width:6em">
     </label>
 
@@ -29,6 +45,7 @@
     <button onclick="sync()">Googleカレンダーに登録</button>
 
     <div id="status"></div>
+    <div id="event-list-container"></div>
 
     <script>
       document.getElementById("year").value = new Date().getFullYear();
@@ -43,19 +60,42 @@
         }
 
         const statusDiv = document.getElementById("status");
+        const listContainer = document.getElementById("event-list-container");
+        
         statusDiv.textContent = "処理中…";
         statusDiv.style.color = "blue";
+        listContainer.innerHTML = "";
 
         google.script.run
-          .withSuccessHandler(msg => {
-            statusDiv.textContent = msg;
+          .withSuccessHandler(result => {
             statusDiv.style.color = "green";
+            statusDiv.textContent = `登録: ${result.addedCount} 件 / スキップ（重複）: ${result.skippedCount} 件`;
+
+            // 追加されたイベントがあれば一覧表示
+            if (result.addedEvents && result.addedEvents.length > 0) {
+              let html = "<h3>追加されたイベント一覧:</h3><ul id='event-list'>";
+              result.addedEvents.forEach(ev => {
+                html += `<li><span class="event-date">${escapeHtml(ev.dateStr)}</span> ${escapeHtml(ev.summary)}</li>`;
+              });
+              html += "</ul>";
+              listContainer.innerHTML = html;
+            }
           })
           .withFailureHandler(err => {
-            statusDiv.textContent = "エラー: " + err.message;
             statusDiv.style.color = "red";
+            statusDiv.textContent = "エラー: " + err.message;
           })
           .syncSchedule(text, year);
+      }
+
+      // エスケープ処理（XSS対策）
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
       }
     </script>
   </body>

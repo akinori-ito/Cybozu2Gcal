@@ -4,25 +4,67 @@ function doGet() {
 
 const SYNC_TAG = "[Garoon]";
 
+/**
+ * HTML数値文字参照（&#nnnnn;）を通常の文字にデコードする関数
+ */
+function decodeHtmlEntities(text) {
+  if (!text) return "";
+  return text.replace(/&#(\d+);/g, function(match, dec) {
+    return String.fromCharCode(dec);
+  });
+}
+
+function compareTitle(t1,t2) {
+  return (t1 == t2) ||
+         (t1+":" == t2) ||
+         (t1 == t2+":");
+}
+
 function existsDuplicate(calendar, ev) {
   const searchStart = new Date(ev.start.getTime() - 60 * 1000);
   const searchEnd   = new Date(ev.end.getTime() + 60 * 1000);
   const events = calendar.getEvents(searchStart, searchEnd);
 
-  return events.some(e => {
-    const sameTitle = e.getTitle() === ev.summary;
-    const hasTag = (e.getDescription() || "").includes(SYNC_TAG);
-    return sameTitle && hasTag;
+  return events.some(existingEvent => {
+    const sameTitle = compareTitle(existingEvent.getTitle(), ev.summary);
+    const hasTag = (existingEvent.getDescription() || "").includes(SYNC_TAG);
+    if (!sameTitle || !hasTag) return false;
+    if (ev.type !== "allday") return true;
+
+    // 終日予定の終了日は、予定の最終日の翌日として比較する。
+    return existingEvent.isAllDayEvent() &&
+      existingEvent.getAllDayStartDate().toDateString() === ev.start.toDateString() &&
+      existingEvent.getAllDayEndDate().toDateString() === ev.end.toDateString();
   });
 }
 
 /**
- * メイン関数：形式を自動判別して同期
+ * イベントの日時を表示用文字列に整形する補助関数
  */
-function syncSchedule(text, year) {
+function formatEventDate(ev) {
+  const pad = n => String(n).padStart(2, '0');
+  const y = ev.start.getFullYear();
+  const m = pad(ev.start.getMonth() + 1);
+  const d = pad(ev.start.getDate());
+
+  if (ev.type === "allday") {
+    return `${y}/${m}/${d} [終日]`;
+  } else {
+    const sh = pad(ev.start.getHours());
+    const sm = pad(ev.start.getMinutes());
+    const eh = pad(ev.end.getHours());
+    const em = pad(ev.end.getMinutes());
+    return `${y}/${m}/${d} ${sh}:${sm}～${eh}:${em}`;
+  }
+}
+
+/**
+ * メイン関数：形式を自動判別して同期（一覧返却対応）
+ */
+function syncSchedule(org_text, year) {
   let events = [];
+  const text = decodeHtmlEntities(org_text);
   
-  // 1行目に「開始日付」が含まれていればCSVとみなす
   if (text.trim().startsWith("開始日付") || text.includes('"開始日付"')) {
     events = parseCsvSchedule(text);
   } else {
@@ -32,14 +74,15 @@ function syncSchedule(text, year) {
   const calendar = CalendarApp.getDefaultCalendar();
   let added = 0;
   let skipped = 0;
+  const addedEvents = []; // 追加されたイベントの情報を保持
 
+  const now = new Date();
   events.forEach(ev => {
     if (existsDuplicate(calendar, ev)) {
       skipped++;
       return;
     }
-
-    const description = `${SYNC_TAG} Garoonから同期\n${ev.description || ""}`;
+    const description = `${SYNC_TAG} Garoonから同期 ${now}\n${ev.description || ""}`;
 
     if (ev.type === "allday") {
       calendar.createAllDayEvent(ev.summary, ev.start, ev.end, { description });
@@ -47,10 +90,36 @@ function syncSchedule(text, year) {
       calendar.createEvent(ev.summary, ev.start, ev.end, { description });
     }
     added++;
+
+    // 追加されたイベントの情報をリストに保存
+    addedEvents.push({
+      dateStr: formatEventDate(ev),
+      summary: ev.summary
+    });
   });
 
-  return `登録: ${added} 件 / スキップ: ${skipped} 件`;
+  // オブジェクトとして件数と追加イベント一覧を返す
+  return {
+    addedCount: added,
+    skippedCount: skipped,
+    addedEvents: addedEvents
+  };
 }
+
+/**
+ * ある日yが別の日xの翌日かどうかを判定する
+ */
+function isNextDay(x, y) {
+  // xのコピーを作成し、日付を1日進める（月末や年末も自動調整される）
+  const nextDayOfX = new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1);
+
+  return (
+    nextDayOfX.getFullYear() === y.getFullYear() &&
+    nextDayOfX.getMonth() === y.getMonth() &&
+    nextDayOfX.getDate() === y.getDate()
+  );
+}
+
 
 /**
  * CSV形式をパース（空時刻を終日予定として扱う修正版）
@@ -69,7 +138,8 @@ function parseCsvSchedule(csvText) {
     const startTimeStr = row[1]; // 時:分:秒 または 空文字
     const endDateStr   = row[2];
     const endTimeStr   = row[3]; // 時:分:秒 または 空文字
-    const summary      = row[5]; // 「予定詳細」
+    const category     = row[4]; // 「予定」
+    let   summary      = row[5]; // 「予定詳細」
     const memo         = row[6]; // 「メモ」
 
     let start, end, type;
@@ -86,7 +156,13 @@ function parseCsvSchedule(csvText) {
       end = new Date(endDateStr);
       // Googleカレンダーの終日予定は「終了日の翌日」を終了値とする必要がある
       // 例：1月1日の1日のみの予定なら、start=1/1, end=1/2 と設定する
-      end.setDate(end.getDate() + 1);
+
+      // 前日 00:00:00 から翌日 00:00:00 のイベントはそのまま
+      if (endTimeStr == "00:00:00") {
+          // do nothing
+      } else {
+        end.setDate(end.getDate() + 1);
+      }
     } else {
       type = "normal";
       // 通常の予定（時刻あり）
@@ -97,6 +173,10 @@ function parseCsvSchedule(csvText) {
     // 無効な日付のチェック
     if (isNaN(start.getTime())) continue;
 
+    if (category) {
+      if (!summary.startsWith(category+":") && !summary.startsWith(category+"："))
+        summary = `${category}：${summary}`;
+    }
     events.push({
       type: type,
       start: start,
